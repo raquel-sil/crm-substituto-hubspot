@@ -1,0 +1,14 @@
+{
+  "name": "crm",
+  "private": true,
+  "workspaces": ["shared", "functions", "web"],
+  "scripts": {
+    "test": "vitest run --root functions test/unit",
+    "test:emu": "firebase emulators:exec --only auth,firestore \"vitest run --root functions test/emu\"",
+    "lint": "npm run lint -w web",
+    "build": "npm run build -w shared && npm run build -w functions && npm run build -w web"
+  },
+  "devDependencies": {
+    "firebase-tools": "^15.38.1"
+  }
+}

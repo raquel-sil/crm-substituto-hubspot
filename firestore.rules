@@ -1,0 +1,51 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email.lower().matches('.*@startrh[.]io');
+    }
+    function email() { return request.auth.token.email.lower(); }
+    // Rules rely on the session claim `role`: a role change takes effect here
+    // only after the user signs in again (the backend checks live settings).
+    function isMaster() { return signedIn() && request.auth.token.role == 'master'; }
+
+    match /companies/{id} { allow read: if signedIn(); }
+    match /contacts/{id} { allow read: if signedIn(); }
+    match /deals/{id} { allow read: if signedIn(); }
+    match /contacts/{id}/history/{hid} { allow read: if signedIn(); }
+    match /config/settings { allow read: if signedIn(); }
+    match /notifications/{id} {
+      allow read: if signedIn() && resource.data.to == email();
+    }
+    match /users/{userEmail} {
+      allow read: if signedIn() && (userEmail == email() || isMaster());
+    }
+    match /domainJobs/{id} {
+      allow read: if isMaster() || (signedIn() && resource.data.uploaderEmail == email());
+    }
+    match /creditUsage/{id} { allow read: if isMaster(); }
+    match /hubspotImports/{id} { allow read: if isMaster(); }
+    match /system/{id} { allow read: if isMaster(); }
+    match /doNotContact/{id} { allow read: if isMaster(); }
+
+    // Phase 2: the whole team sees cadences, enrollments and the activity trail.
+    match /cadences/{document=**} { allow read: if signedIn(); }
+    match /enrollments/{id} { allow read: if signedIn(); }
+    match /interactions/{id} { allow read: if signedIn(); }
+    match /sdrTasks/{id} { allow read: if signedIn(); }
+    match /replyAlerts/{id} { allow read: if signedIn(); }
+    match /sentMessages/{id} { allow read: if signedIn(); }
+    match /unipileAccounts/{id} {
+      allow read: if isMaster() || (signedIn() && resource.data.ownerEmail == email());
+    }
+    match /accountUsage/{id} { allow read: if isMaster(); }
+    match /webhookEvents/{id} { allow read: if isMaster(); }
+
+    match /{document=**} {
+      allow write: if false;
+      allow read: if false;
+    }
+  }
+}

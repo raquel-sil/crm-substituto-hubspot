@@ -1,0 +1,8 @@
+.superpowers/
+node_modules/
+.env*
+*.local
+.next/
+lib/
+*.log
+.firebase/
