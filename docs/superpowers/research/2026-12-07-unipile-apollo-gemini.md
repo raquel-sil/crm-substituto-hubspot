@@ -1,0 +1,84 @@
+# Phase 2 API research (read 2026-12-07)
+Method: official docs fetched via WebFetch (summarised by a small model, so verify critical field names against the live OpenAPI at https://{DSN}/api-json). Unipile has v1 docs (developer.unipile.com/docs, /reference) and a newer v2.0 (developer.unipile.com/v2.0/docs, events like account.status.disconnected, tracking.open/click). Everything below is v1 (/api/v1) unless stated.
+
+## 1. Unipile auth / base URL
+- Header: `X-API-KEY: <access token>` (token generated in dashboard). Source: https://developer.unipile.com/docs/api-usage.md
+- Base: `https://{YOUR_DSN}/api/v1/...`, DSN from dashboard, shape `https://apiXXX.unipile.com:XXXXX` (reference defaults: subdomain api1, port 13111). If custom ports are blocked, pass `port` query param to use 443.
+- OpenAPI: `https://{DSN}/api-json` and `/api-yaml`. Lists are cursor paginated (`cursor` null = end).
+- The DSN is one dashboard value per Unipile workspace (not per end user).
+
+## 2. Hosted auth wizard
+Sources: https://developer.unipile.com/docs/hosted-auth.md ; https://developer.unipile.com/reference/hostedcontroller_requestlink.md
+- `POST https://{DSN}/api/v1/hosted/accounts/link`, JSON.
+- Body (shared): `type` ("create"|"reconnect", required), `expiresOn` (required, UTC `YYYY-MM-DDTHH:MM:SS.sssZ`), `api_url` (required, `https://{subdomain}.unipile.com:{port}`), `name` (optional, echoed in notify_url -> our user id), `success_redirect_url`, `failure_redirect_url`, `notify_url`, `bypass_success_screen` (bool), `disabled_features`, `disabled_options`, `proxy`, `sync_limit`, `google_scopes`, `microsoft_scopes`.
+- create: `providers` required: `"*"` or array of `LINKEDIN, WHATSAPP, INSTAGRAM, MESSENGER, TELEGRAM, GOOGLE, OUTLOOK, TWITTER, MAIL` (also "*:MAILING", "*:MESSAGING", "*:CALENDAR"); optional `single_use` (bool).
+- reconnect: `reconnect_account` (account id) required; no `providers`.
+- Response 200: `{ "object": "HostedAuthUrl", "url": "https://account.unipile.com/..." }` (hosted-auth page writes "HostedAuthURL"). Links also expire on daily restart.
+- notify_url callback body: `{ "status": "CREATION_SUCCESS", "account_id": "...", "name": "<our name>" }`; status is `RECONNECTED` for reconnect.
+
+## 3. Accounts and status
+Sources: https://developer.unipile.com/docs/account-lifecycle.md ; reference pages accountscontroller_listaccounts / getaccountbyid (not opened in detail; exact paths NOT CONFIRMED but expected GET /api/v1/accounts and GET /api/v1/accounts/{id}).
+- Status values: OK, ERROR/STOPPED, CREDENTIALS, CONNECTING (temporary), DELETED, CREATION_SUCCESS, RECONNECTED, SYNC_SUCCESS.
+- Webhook: source `account_status`. Events: creation_success, creation_fail, deleted, reconnected, sync_success, stopped, ok, connecting, error, credentials, permissions. Defaults exclude CONNECTING, OK and STOPPED.
+- Payload (lifecycle doc example): `{"AccountStatus":{"account_id":"...","account_type":"LINKEDIN","message":"CREDENTIALS"}}`. No `event` field in that documented example; status is in `message`. Parse defensively (also accept a flat shape).
+- When status is not OK, new-message webhooks stop for that account.
+- v2 equivalents: CREDENTIALS -> account.status.disconnected (https://developer.unipile.com/v2.0/docs/status-lifecycle), only relevant if on v2.
+
+## 4. Send email
+Sources: https://developer.unipile.com/reference/mailscontroller_sendmail.md ; https://developer.unipile.com/docs/send-email.md
+- `POST /api/v1/emails`, content type `multipart/form-data` (only type listed in the reference; the docs page shows a JSON body for tracking too, NOT FULLY CONFIRMED; prefer the unipile-node-sdk or FormData).
+- Fields: `account_id` (req), `to` (req; [{identifier (email, req), display_name}]), `cc`, `bcc`, `from` {display_name, identifier (must be an alias at the provider)}, `subject`, `body` (req, HTML), `reply_to` (string: Unipile id OR provider id of the email being replied to), `custom_headers` [{name (X-*, List-Unsubscribe, List-Unsubscribe-Post, Reply-To, Content-Type), value}], `attachments` (binary), `tracking_options`.
+- `tracking_options`: `{ opens: bool, links: bool, label: string, custom_domain: string }`. v1 uses `links`, NOT `clicks` (a search snippet of v2 docs said `clicks`). Add `data-disable-tracking` attribute on an <a> to opt a link out. HTML body only.
+- Optional header `Idempotency-Key` (1-255 chars; kept 24h in memory; 409 if reused with a different payload).
+- Response 201: `{object:"EmailSent", tracking_id, provider_id, provider_immutable_id}`. It returns `tracking_id` and `provider_id`, NOT a Unipile email_id; email_id arrives in the mail_sent webhook.
+- Threading: set `reply_to` = provider_id (or id) of the original email; subject must be the exact original subject or prefixed `Re:`/`RE:`/`re:` (also "Re :").
+- Errors: 422 for recipient/parent mail/SMTP/limit issues.
+
+## 5. Email webhooks
+Sources: https://developer.unipile.com/reference/webhookscontroller_createwebhook.md ; https://developer.unipile.com/docs/webhooks-2 ; https://developer.unipile.com/docs/new-emails-webhook.md ; https://developer.unipile.com/docs/tracking-email
+- Create: `POST /api/v1/webhooks`. Body: `request_url` (req), `source` (req: messaging | users | account_status | email | email_tracking | calendar_event), `name`, `format` ("json"|"form"), `account_ids` (omit = all current and future accounts), `enabled`, `headers` [{key,value}], `events`, `data` [{name,key}] (rename fields).
+- Webhooks created via API don't send JSON content-type by default: add `{key:"Content-Type", value:"application/json"}` in `headers`.
+- Authenticity: NO signature. Only mechanism = custom headers you set, e.g. `Unipile-Auth: yoursecret`; verify that header on receipt (constant-time compare).
+- Delivery: must return 200 within 30 s; retried up to 5 times with increasing delay. Ack fast, process async, be idempotent.
+- source `email`: events mail_received (default), mail_sent, mail_moved. Payload: email_id, account_id, event, webhook_name, date, from_attendee{display_name,identifier,identifier_type}, to_attendees, cc_attendees, bcc_attendees, reply_to_attendees, provider_id, message_id, tracking_id, has_attachments, attachments, subject, body, body_plain, folders, role, read_date, is_complete, in_reply_to{message_id,id}, origin ("unipile"|"external"). `thread_id` is NOT in the documented payload (NOT CONFIRMED); use in_reply_to / message_id / subject. mail_sent also fires for mails sent from other devices (origin external).
+- source `email_tracking`: events mail_opened (default), mail_link_clicked. Payload: event, event_id, tracking_id, date, email_id, account_id, ip, user_agent, url (click only), label, custom_domain. Correlate to our sent email via `tracking_id` (returned by send) or `label`.
+- Gmail/Outlook/IMAP only. Open tracking has the usual pixel caveats (Apple MPP, bots).
+
+## 6. LinkedIn
+(a) Profile: `GET /api/v1/users/{identifier}?account_id=...` (identifier = public slug (Classic only) or provider_id `ACo...`); optional `linkedin_sections` (about, experience, ... or `*`), `linkedin_api` (recruiter/sales_navigator), `notify` (bool, default false). Returns provider_id, public_identifier, first_name, last_name, headline, `network_distance` (FIRST_DEGREE|SECOND_DEGREE|THIRD_DEGREE|OUT_OF_NETWORK), `is_relationship`, is_self, connected_at, shared_connections_count, `invitation{type SENT|RECEIVED, status PENDING|IGNORED|WITHDRAWN}`, is_premium, is_open_profile, can_send_inmail, throttled_sections. 429 has retry_after. Source: https://developer.unipile.com/reference/userscontroller_getprofilebyidentifier.md
+(b) Invite: `POST /api/v1/users/invite` JSON {provider_id (req), account_id (req), message (<=300 chars), user_email}. Response {object:"UserInvitationSent", invitation_id, usage? (% of limit once >=50/75/90/95)}. 422 types: cannot_resend_yet, already_invited_recently, already_connected, cannot_invite_attendee, invalid_recipient. Source: https://developer.unipile.com/reference/userscontroller_adduserbyidentifier.md
+(c) Start chat: `POST /api/v1/chats` multipart/form-data: account_id, attendees_ids[] (classic ids start `ACo`), text, subject, attachments, `linkedin[api]`, `linkedin[inmail]`. Response 201 {object:"ChatStarted", chat_id, message_id}. Source: https://developer.unipile.com/reference/chatscontroller_startnewchat.md . Send in existing chat (reference chatscontroller_sendmessageinchat): path NOT read, expected POST /api/v1/chats/{chat_id}/messages - NOT CONFIRMED.
+(d) Posts: `GET /api/v1/users/{identifier}/posts?account_id=&cursor=&limit=(1-100)&is_company=` identifier = provider_id (ACo/ADo). Returns {object:"PostList", items:[{id, social_id, text, date,...}]}. Comment: `POST /api/v1/posts/{post_id}/comments` multipart: account_id, text (1-1250 chars), comment_id (reply to comment), as_organization, mentions, external_link, attachments. Use post `social_id` as post_id on LinkedIn. Response 201 {object:"CommentSent", comment_id}. Sources: .../reference/userscontroller_listallposts.md , .../reference/postscontroller_sendcomment.md
+(e) Webhooks:
+ - New relation: source `users`, event `new_relation`. Payload: event, account_id, account_type, webhook_name, user_full_name, user_provider_id, user_public_identifier, user_profile_url, user_picture_url. NOT real-time: polled, up to ~8 hours delay. Source: https://developer.unipile.com/docs/detecting-accepted-invitations.md
+ - Realtime alternative (only if the invitation had a note): acceptance creates a chat containing only your note -> message_received where you are the sender and it is the first message.
+ - Messaging: source `messaging`, events message_received (default), message_read, message_delivered, message_edited, message_deleted, message_reaction. Payload: account_id, account_type, account_info{type,feature,user_id}, event, chat_id, timestamp, webhook_name, message_id, message (text), sender{attendee_id, attendee_name, attendee_provider_id, attendee_profile_url}, attendees[], attachments[]. There is NO `is_sender` field: sent messages also arrive as message_received; compute `account_info.user_id === sender.attendee_provider_id`. Source: https://developer.unipile.com/docs/new-messages-webhook.md
+
+## 7. Rate limits
+Source: https://developer.unipile.com/docs/provider-limits-and-restrictions.md (limits are per account)
+- LinkedIn invitations: paid/active account 80-100/day, ~200/week, note <=300 chars. FREE account: ~5 invitations/month WITH note (200 chars max), 150/week without note. => on free accounts send invites without a note.
+- Profile retrieval: recommended ~100 profiles/account/day (not enforced). Other routes default 100/day/account. Search: 1,000 results/query classic.
+- Poll relations/invitations only a few times/day at random intervals. Messages to existing connections: no specific number documented (NOT CONFIRMED).
+- Gmail: official 500/day (Gmail), 2,000/day (Workspace); Unipile recommends 50-100/day Gmail, 100-150 Workspace, new accounts start 20-50/day. Outlook: 5,000 recipients/day, 500/msg, 1,000 non-relationship recipients/day.
+- Unipile API itself: NO general numeric rate limit documented (NOT CONFIRMED). Provider limits surface as HTTP 429 (with `retry_after` seconds on some routes), 500, or 422 cannot_resend_yet. Advice: random delays, handle 429/500.
+
+## 8. Billing
+Sources: https://www.unipile.com/pricing-api/ ; https://developer.unipile.com/v2.0/docs/billing (via search summary)
+- Billed per connected account regardless of channel: 1 LinkedIn profile = 1 account, 1 Gmail/Outlook mailbox (with its calendar) = 1 account. So LinkedIn + email for one user = 2 accounts.
+- Min 49 EUR/month incl. up to 10 accounts; then 5 EUR/account (11-50) down to 3 EUR at 5,001+. Post-paid per 30-day period, based on PEAK concurrent connected accounts. Unlimited API calls, no per-request fee. Dev-application accounts also count.
+
+## 9. Apollo people match / phone reveal
+Sources: https://docs.apollo.io/reference/people-enrichment ; https://docs.apollo.io/docs/retrieve-mobile-phone-numbers-for-contacts.md
+- `POST https://api.apollo.io/api/v1/people/match`; header `x-api-key` (or OAuth bearer scope people_match). Params: first_name, last_name, name, email, hashed_email, organization_name, domain, id, linkedin_url, reveal_personal_emails (default false), `reveal_phone_number` (default false; returns all available phones incl. mobile), run_waterfall_email, run_waterfall_phone, `webhook_url` (HTTPS public), `poll_only` (default false).
+- reveal_phone_number REQUIRES `webhook_url` or `poll_only=true` (else 400 SEARCH.VALIDATION.WEBHOOK_URL_REQUIRED; both together = 400 WEBHOOK_URL_WITH_POLL_ONLY). Sync response returns immediately WITHOUT the revealed phones; `phone_enrichment.status` = pending|skipped|not_attempted; if pending, poll using top-level `request_id_str` (not phone_enrichment.request_id). Polling endpoint path NOT CONFIRMED (docs page 404'd; an Apollo MCP tool "webhook_result_show" exists).
+- Webhook = POST to webhook_url: `{status, total_requested_enrichments, unique_enriched_records, missing_records, credits_consumed, people:[{id, status, phone_numbers:[{raw_number, sanitized_number (E.164-ish), type_cd (mobile|work_direct...), status_cd, confidence_cd, direct_dial_source_cd, dnc_status_cd, dnc_other_info, position}]}]}`. Match on `people[].id` = Apollo person id (sync response `person.id`). No custom correlation param documented -> store apollo person id -> our contact id before calling. Webhook may be retried: be idempotent. Delivery time not documented (community reports minutes).
+- Credits: 1-9 per person; 1 for email/demographics + 8 if a mobile phone is returned; 0 if nothing credit-consuming found. Sync response phone fields: person.contact.phone_numbers[] {raw_number, sanitized_number, type, status...}, person.contact.sanitized_phone. Yes, mobile number = `phone_numbers[].sanitized_number` (type mobile).
+- Webhook authentication/signature: NOT CONFIRMED (none documented) -> put a secret token in the webhook_url query string.
+
+## 10. Gemini from Cloud Functions
+Sources: https://docs.cloud.google.com/vertex-ai/generative-ai/docs/sdks/overview ; .../models ; .../models/gemini/2-5-flash , 3-8-flash , 3-5-flash-lite , 3-1-flash-lite ; .../learn/locations ; .../multimodal/control-generated-output ; .../access-control
+- SDK: `npm install @google/genai`; `new GoogleGenAI({ vertexai: true, project, location })`; `ai.models.generateContent({ model, contents, config })`; `response.text`. Auth = Application Default Credentials, i.e. the function's runtime service account (doc's Node section doesn't state ADC explicitly; inferred, Java section says ADC). Env vars shown: GOOGLE_CLOUD_PROJECT, GOOGLE_CLOUD_LOCATION=global, GOOGLE_GENAI_USE_VERTEXAI (Node sample) / GOOGLE_GENAI_USE_ENTERPRISE (page text), inconsistent: pass options explicitly. Deprecation of @google-cloud/vertexai: NOT CONFIRMED. Genkit: NOT researched.
+- SURPRISE: `gemini-2.5-flash` page says "being retired on October 20th, 2026" (already past). Do not use. Models list (Dec 2026): Gemini 3.8 Flash GA, 3.7 Flash GA, 3.6 Flash GA, 3.5 Flash GA, 3.5 Flash-Lite GA, 3.1 Flash-Lite GA, 3 Flash Preview, 2.5 Flash/Flash-Lite/Pro GA. IDs confirmed on model pages: `gemini-3.8-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`. For fast classification: `gemini-3.5-flash-lite` (structured output supported) or `gemini-3.8-flash` (used in Google's own samples; thinking levels LOW/MEDIUM(default)/HIGH, MINIMAL errors; set LOW).
+- Regions: southamerica-east1 is NOT listed for gemini-3.8-flash, gemini-3.5-flash-lite or 3.1-flash-lite (only the retired 2.5 flash lists it). Use location `global` (listed under Standard PayGo for 3.8-flash and 3.5-flash-lite; Google says avoid global if you have ML-processing/data-residency requirements). Alternative: multi-region `us` / `eu`. The Cloud Function can stay in southamerica-east1 and call the global endpoint. `us-central1` specifically: NOT CONFIRMED (only multi-region `us` is listed).
+- JSON output: `config: { responseMimeType: 'application/json', responseSchema: {type:'object'|'array', properties, required, ...} }`; mime type alone is only a hint; supported schema fields: anyOf, enum, format, items, properties, maximum/minimum, maxItems/minItems, nullable, description, required, propertyOrdering. Enum output: responseMimeType 'text/x.enum'. Keep schemas simple (complex -> 400); low maxOutputTokens can truncate on thinking models. `responseJsonSchema` NOT CONFIRMED on that page. Always JSON.parse in try/catch.
+- IAM: `roles/aiplatform.user` ("Agent Platform User", permission aiplatform.endpoints.predict) on the service account that runs the function (Cloud Functions v2 default = Compute default SA unless a serviceAccount option is set). Enabling aiplatform.googleapis.com is standard but was not read here.

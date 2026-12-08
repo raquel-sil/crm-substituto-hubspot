@@ -1,0 +1,23 @@
+{
+  "person": {
+    "id": "p_synth_0001",
+    "first_name": "Alice",
+    "last_name": "Exemplo",
+    "title": "Diretora de Marketing",
+    "email": "alice@exemplo.com.br",
+    "email_status": "verified",
+    "linkedin_url": "http://www.linkedin.com/in/alice-exemplo",
+    "country": "Brazil",
+    "organization_id": "org_synth_0001",
+    "match_confidence": "high",
+    "organization": {
+      "id": "org_synth_0001",
+      "name": "Empresa Exemplo Ltda",
+      "primary_domain": "exemplo.com.br",
+      "website_url": "http://www.exemplo.com.br"
+    }
+  },
+  "phone_enrichment": { "status": "not_attempted" },
+  "request_id": 1,
+  "request_id_str": "req_synth_1"
+}

@@ -1,0 +1,99 @@
+# Fase 1: registro de decisões e pendências
+
+Extraído do ledger de execução (subagent-driven-development) em 2026-12-04, antes de apagar a área de trabalho.
+
+## Decisões tomadas durante a execução (Ruling)
+
+- | Tasks | Interface / arquivo | Achado | Ruling |
+- | 1 | Tech stack Node 20 | Node 20 fora de suporte em 12/2026 | Ruling: Node 22 (engines "22", runtime nodejs22) — 20 está EOL — custo: nenhum |
+- | 1 ↔ 6,7,9… | `test:emu` com `--only auth,firestore,functions` | testes chamam serviços direto pelo Admin SDK; emulador de functions não é necessário e exige build | Ruling: `test:emu` usa `--only auth,firestore`, projeto `demo-startrh` — custo se errado: adicionar functions depois |
+- | 2 ↔ todos | `Timestamp` em `shared` | `shared` não pode depender de firebase-admin nem do SDK cliente | Ruling: `shared` exporta `interface Timestamp { seconds: number; nanoseconds: number; toDate(): Date }` (compatível estruturalmente com os dois) — custo: baixo |
+- | 3 ↔ 11 ↔ 17 | `normalizeDomain` movido na Task 11 | mover depois gera churn | Ruling: Task 3 cria todos os normalizadores em `shared/src/normalize.ts`; testes continuam em `functions/test/unit/normalize.test.ts`; Task 11 não move nada — custo: nenhum |
+- | 8 ↔ 9,10,11 | tipo `ApolloClient` usado mas não definido | lacuna | Ruling: Task 8 exporta `type ApolloClient = ReturnType<typeof createApolloClient>` |
+- | 15 ↔ 1 | testes web exigem Vitest no `web/` | Task 1 não configura | Ruling: Task 15 adiciona Vitest + Testing Library + jsdom ao `web/` |
+- | 18 | deploy e segredos reais | publicação externa + segredos da Raquel | Ruling: Task 18 não roda no SDD; fica para a Raquel, com o guia `docs/deploy.md` escrito na Task 17 ou ao final — custo: nenhum |
+- Parked: Task1-M2 shared exporta TS source; functions em runtime/deploy não resolve. Ruling: na Task 18/guia de deploy, empacotar functions com esbuild incluindo @crm/shared — testes (vitest) e Next resolvem TS — custo se errado: ajuste de build antes do deploy.
+- Ruling: Task1-M1 (vitest.config → .mts) vai na dispatch da Task 2 — trivial.
+- Ruling (Task 5): ownershipAnchorAt null com dono → expirada só se não houver cadência ativa nem negócio aberto — sem âncora não dá para provar atividade recente — custo: empresa importada sem âncora volta ao rodízio cedo (Task 14 sempre grava âncora, então raro).
+- Ruling (Task 5): resolveOwner domain_list sem uploaderEmail → throw.
+- Ruling: aceitar o fix — e-mail exige também total+cost <= cap — spec §5 "em 100% a entrada automática para" é vinculante; fórmula do plano estava incompleta — custo se errado: nenhum (só mais restritivo).
+- Ruling: DomainJob owner field is uploaderEmail (plan Task 11); Task 7 rule using requestedBy must change — carried as finding into Task 7 review loop
+- Ruling: Task 7 Minor 3 elevated to Important (4): requireUser computes role with roleFor(email, current settings) instead of trusting the session claim — security: master removido não pode manter poder no backend — custo: uma leitura de settings que já acontece.
+- Ruling: Task 7 Minor 1 included with fix (notifications rule uses lowercased email()) — mesma intenção do ruling original, mais consistente.
+- Ruling (Task 9): reserveCredits que lança (ABORTED) propaga como erro — o job/tarefa re-tenta; não vira budget_exhausted — custo: job falha alto em contenção extrema, aceitável.
+- Ruling (Task 9): sem domínio e sem apolloOrgId → chave da empresa apollo-person-<personId> (lead não se perde) — custo: empresas órfãs individuais, raras
+- Ruling: Task 9 Minor 1 elevado a Important (3): sem domínio, procurar empresa existente por apolloOrgId antes de escolher chave — anti-objetivo "dois SDRs na mesma empresa" — custo: uma query.
+- Ruling (fix design): coleção `apolloSeen/{apolloId}` {outcome, at}; checada antes de reserveCredits; gravada para hit.id e p.id em dnc/duplicate/not_brazil/no_channel; contato com id determinístico `contacts/apollo-<hit.id>` lido na transação; contato guarda apolloPersonId = hit.id e apolloPersonIds [hit.id, p.id].
+- Ruling: no_owner_available não grava apolloSeen — é transitório e a busca automática para no primeiro (≤1 crédito por execução) — custo: 1 crédito/dia enquanto ninguém estiver elegível.
+- Ruling (1): meta é por dia (spec §9.1 "volume diário") — contador {day (YYYY-MM-DD em America/Sao_Paulo), createdToday} no doc do cursor; "rodar agora" soma na mesma meta.
+- Ruling (2): gravar cursor após cada página e em finally antes de relançar.
+- Ruling (3): timeoutSeconds 540 nas duas funções + orçamento de tempo de 480 s no laço → stoppedBy 'time' (novo valor).
+- Ruling (4): lease em system/apolloRun {holder, expiresAt} com TTL 10 min, tomado em transação; ocupado → {created:0, stoppedBy:'busy'} (novo valor); liberado em finally.
+- Ruling (1): processDomain recebe isLastAttempt (req.retryCount >= 2); na última falha grava erro final e roda a checagem de conclusão; job termina 'done' (erros por domínio aparecem na tela) + notificação.
+- Ruling (2): created incrementado por hit (FieldValue.increment) e previousOwnerEmail gravado assim que aparece; skipped pode supercontar em retry (aceito, documentado em comentário).
+- Ruling (Task 12): reassign com newOwnerEmail null libera só a empresa; contatos mantêm dono até reatribuição explícita. updateSettings: whitelist sem allowedDomain, objetos aninhados substituídos inteiros e validados.
+- Ruling: Task 14 creates users/{email} (uid null) only for HubSpot owners with @startrh.io emails; other owners are ignored and the record stays ownerless — spec login is @startrh.io only — cost: some HubSpot companies arrive without owner and need master reassign.
+- Ruling: Task 14 incremental sync clears cadenceBlocked only when it is exactly 'hubspot_sequence' — never clears exterior/localizacao_desconhecida/nao_contatar — cost: none.
+- Ruling: HubSpot import does not touch activeLeadCount (imported contacts are not in cadence; counting thousands would block rotation) — cost: counter drift vs reassign/addDNC decrements (deferred with Task 12 minor).
+- Ruling: incremental filter property is per object — contacts `lastmodifieddate`, companies/deals `hs_lastmodifieddate` — HubSpot CRM v3 docs convention — cost if wrong: incremental contact sync 400s (full import unaffected); to be confirmed on the real account at deploy (docs/deploy.md checklist).
+- Ruling: Task 14 never overwrites an existing contact's status with "novo" on resync (sent to Task 14 implementer mid-task).
+- Ruling: task-queue/scheduled timeout 1800 s instead of brief's 3600 s — firebase-functions caps task-queue dispatch at 1800 — cost: a very large full HubSpot import could exceed 30 min; deferred to final review (resumable/chunked import) + deploy.md note.
+- Ruling: history doc id `${type}_${hubspotId}` instead of autoId — idempotent re-runs — cost: none.
+- Ruling: HubSpot owner applied only on company creation or when company has no hubspotId yet — protects companies released to rotation — cost: none.
+- Ruling: placeholder HubSpot-owner users are created with inRotation: false; first sign-in of a doc with uid null sets inRotation: true (blocking.ts upsert) — otherwise ex-employees still in HubSpot would receive rotated leads (Review Focus 5) — cost: one more write on first login.
+- Ruling: incremental daily sync notifies masters only on failure (import_failed); full imports notify import_done or import_failed — avoids a daily notification spam — cost: none.
+- Ruling: notification mark-as-read is out of Phase 1 scope (clients can't write; brief has no callable) — cost: bell unread count never drops until a later phase adds it; deferred.
+- Ruling: contact owner = company's CRM owner when the company has one (one owner per company is the spec's company lock) — reviewer Minor 1 promoted into fix round — cost: HubSpot contact-level owners ignored.
+- Ruling: closed deal stages come from HubSpot pipelines API (stage metadata isClosed), not literal closedwon/closedlost — custom pipelines would keep deals open forever and block ownership expiry — cost: one extra API call per import.
+- Ruling: allContactsDisqualified must be recomputed for touched companies by the import AND by addDoNotContact (Task 12) via one shared helper — fim de posse depends on it and nothing recomputes it today — cost: extra reads per touched company.
+- Ruling: stale-import guard: hubspotImports docs carry startedAt; a 'running' doc older than 35 min is marked failed + import_failed notified when the next import/daily sync starts; daily sync skips if a fresh run is running. Resumable chunked import deferred to final review.
+- Ruling: menu routes above are binding for Tasks 16-17 — cost: none.
+- Ruling (Task 16): per-SDR filter and owner picker master-only (users readable only by master) — cost: SDRs filter only Minhas/Todas.
+- Ruling: Task 17 adds emulator wiring to web/src/lib/firebase.ts behind NEXT_PUBLIC_USE_EMULATORS=1 (auth 9099, firestore 8080, functions 5001); controller runs a browser walkthrough of all screens against emulators after Task 17 — cost: one env flag.
+- Ruling: Task 17 config page lives at (app)/configuracoes (Task 15 nav route), not the brief's (app)/config — cost: none.
+- Ruling: parked esbuild bundling resolved now as "deploy-prep" step (functions bundle inlines @crm/shared, firebase.json predeploy, docs/deploy.md in pt-BR) — needed both for the emulator walkthrough and for deploy — cost: one extra dispatch. Dispatched (a15b1daade6f83c46), BASE 4eef19a.
+- Ruling: user has no admin rights — deploy guide must use npx/portable tools only (sent to deploy-prep agent)
+- Ruling: remove @crm/shared from functions/package.json entirely (root workspace link suffices) — avoids Cloud Build dependency confusion — cost: none. Sent to deploy-prep agent.
+- Ruling: Phase 1 activeLeadCount = non-disqualified, non-hubspot contacts an SDR owns on companies they own; nightly recount in releaseExpiredOwnership + immediate decrement on release. Reviewer I4. Cost if wrong: one paginated recount per night.
+- Ruling: master accounts start with inRotation false; placeholder flip guarded by pendingFirstLogin. Reviewer I10. Cost if wrong: one extra field.
+- Ruling: Listas shows estimated cost vs remaining via new signed-in callable getCreditSummary (SDRs cannot read creditUsage), confirm required when over budget. Reviewer I6. Cost if wrong: one small callable.
+- Ruling: I15 (contacts keep old owner after release/rotation -> two owners per company) deferred as a Phase 2 prerequisite; no cadences send in Phase 1. Cost if wrong: must be solved before Phase 2 cadences start.
+- Ruling: Apollo hits without email stay skipped (no LinkedIn-only leads) per plan Task 10; surfaced to Raquel for confirmation. Cost if wrong: fewer leads until confirmed.
+- Ruling: master placeholder stays out of rotation on first sign-in (fixer deviation from I10 flip) — consistent with masters starting inRotation false — cost: master toggles it on in Equipe if wanted.
+
+## Pendências menores adiadas (para fases seguintes)
+
+- Task 3: minor (deferred): linkedinSlug regex unanchored (notlinkedin.com/in/x matches)
+- Task 3: minor (deferred): slug not NFC-normalized
+- Task 3: minor (deferred): isBrazilLocation rejects 'BRA' / 'São Paulo, Brazil' — resolve country before calling (relevant to Tasks 8/13 mapping)
+- Task 4: minor (deferred): weight <=0/NaN not guarded in pickNextSdr — Task 12 updateSdr validates 1–10 (covers it)
+- Task 4: minor (deferred): stale rotation keys never pruned; returning SDR resumes old current
+- Task 4: minor (deferred): exclusion test weak (only one eligible peer); no tie-break-order test
+- Task 3: minor (deferred): bare email with / ? # in local part → null (rare)
+- Task 5: minor (deferred): resolveOwner não confere owner.email === company.ownerEmail — Task 9 deve buscar users/{company.ownerEmail} (emails sempre minúsculos) — carry to Task 9 dispatch
+- Task 6: minor (deferred): denial sem mudança ainda grava o doc (contenção)
+- Task 6: minor (deferred): maxAttempts 50 alto; callers devem tratar ABORTED como negação (Task 9)
+- Task 6: minor (deferred): teste emu só com 1 master; doc sem defaults → NaN nega tudo; sem teste do caminho de telefone no ledger
+- Task 7: minor (deferred): sem testes de list query; domínio fixo nas regras sem comentário; reformat em functions/package.json
+- Task 7: minor (deferred): line-ending churn (CRLF/LF) em firestore.rules, roles.ts, rules.test.ts — adicionar .gitattributes `* text=auto eol=lf` (carry to Task 9 dispatch)
+- Task 7: minor (deferred): rules fixam @startrh.io; allowedDomain é imutável via Task 12, então sem drift
+- Task 8: minor (deferred): totalPages sem teto 500; retry-after só em segundos; confirmar que 429 em matchPerson não cobra crédito
+- Task 9: minor (deferred): previousOwnerEmail tem dois sentidos (keep vs assign) — UI da Task 17 mostra "Já era de X" só quando ownerEmail != uploader
+- Task 9: minor (deferred): dono anterior não decrementa activeLeadCount; empresa pode ter contatos sob dois donos até reassign
+- Task 9: minor (deferred): uploader sem users doc / inativo não é rejeitado; match nulo → no_channel sem comentário; teste concorrente não confere activeLeadCount==2
+- Task 8: minor (deferred): testes "no URL" checam só "http"; causa original descartada nos ApolloError
+- Task 9: minor (deferred): apolloSeen permanente, sem TTL/override (reingresso após sair da DNC, mudar para o Brasil) — anotar para fases seguintes
+- Task 9: minor (deferred): orgId lookup fora da transação; empresa com domínio e apolloOrgId null não é preenchida com orgId; outcome duplicate agrega "visto antes"
+- Task 10: minor (deferred): cursor aponta além da última página quando para no último hit; dailyLeadTarget<=0 ainda cria 1; faltam testes de parada no meio da página e de ApolloError
+- Task 11: minor (deferred): enqueue sequencial pode deixar job parcialmente despachado; budget stop sem notificação e misturado com skipped; sem teste de enqueue falhando
+- Task 10: minor (deferred): erro em saveCursor/releaseLease no finally mascara o erro original; createdToday da página corrente se perde em kill de 540 s
+- Task 11: minor (deferred): falha do próprio recordResult na última tentativa ainda deixa job running (raro)
+- Task 13: minors (deferred): no fixture files (inline objects instead); no 5xx/second-429 retry or tests; no sorts on search / 10k cap; ownerEmail omitted vs null inconsistency; hs_linkedin_url has no per-account override.
+- Task 14: minors (deferred): openDealCount misses old company when deal moves; duplicate HubSpot contacts drop deal associations; dnc counter over-counts; notifyMasters failure in catch hides original error; no >400-writes test; history bodies overwritten on resync.
+- Task 14: minors (deferred): start guard ignores 'queued' docs (double-start race); recomputeCompanyFlags sequential per domain (slow on big full import vs 1800 s); exterior/localizacao blocks not re-evaluated when country later becomes known.
+- Task 15: minors (deferred): fbSignOut without try/finally (stuck "Carregando..."); rejected non-startrh/roleless sign-in gives no pt-BR message; role never refreshed (onIdTokenChanged); tests call authCallback outside act(); bell dropdown no outside-click/Escape close; bell onSnapshot no error callback; layout formatting.
+- Task 16: minors (deferred): per-row getCountFromServer N+1 (≤50); history one query per contact, unbounded contacts; detail shows raw company.source (reuse SOURCE_LABEL); domain term with '/' throws in documentId() query; status label maps any non-desqualificado to "Novo".
+- Task 16: minor (deferred): lint error react-hooks/set-state-in-effect in web/src/app/(app)/empresas/page.tsx.
+- Task 17: minors (deferred): invalid-argument server messages collapse to generic error (master never sees why save failed; empty number → NaN → null); creditos month frozen at mount; tests only for Configurações; indexes.json leading-comma formatting; redundant leads check.
+- Deploy-prep: minor (deferred): HubSpot engagement scopes in guide approximate — verify in private app UI.
+- Final fix wave: minors (later phase): second HubSpot record with an email already held by another hubspotId is skipped on every import (status desqualificado no longer propagates; DNC keys still written); loadOwners re-read per slice; budget not checked inside one contact's engagement paging; 2693b2c not typecheckable alone; no test isolating release decrement vs recount; reassign leaves disqualified contacts on old owner; doNotContact create race fails import batch.
