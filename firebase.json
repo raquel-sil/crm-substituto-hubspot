@@ -5,7 +5,7 @@
       "source": "functions",
       "codebase": "default",
       "runtime": "nodejs22",
-      "ignore": ["node_modules", "test", "src"],
+      "ignore": ["node_modules", "test", "src", ".secret.local", "*.local"],
       "predeploy": ["npm --prefix functions run build"]
     }
   ],

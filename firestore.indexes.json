@@ -15,21 +15,6 @@
       ]
     },
     {
-      "collectionGroup": "companies",
-      "queryScope": "COLLECTION",
-      "fields": [
-        {
-          "fieldPath": "ownerEmail",
-          "order": "ASCENDING"
-        },
-        {
-          "fieldPath": "__name__",
-          "order": "ASCENDING"
-        }
-      ]
-    }
-    ,
-    {
       "collectionGroup": "contacts",
       "queryScope": "COLLECTION",
       "fields": [
