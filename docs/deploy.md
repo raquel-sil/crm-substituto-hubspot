@@ -51,6 +51,16 @@ O deploy de `functions` executa antes `npm --prefix functions run build` (type c
 
 **Permissões (IAM) das filas de tarefas.** Se a importação do HubSpot ou as listas de domínios falharem ao enfileirar tarefas (erro de permissão citando Cloud Tasks ou `iam.serviceAccounts.actAs`), dê as permissões pelo navegador: Console Google Cloud > **IAM e administrador > IAM** > na linha da conta de serviço padrão do Compute (`<número-do-projeto>-compute@developer.gserviceaccount.com`; o número do projeto aparece na página inicial do console) clique no lápis > **Adicionar outro papel** e adicione **"Enfileirador do Cloud Tasks" (Cloud Tasks Enqueuer)** e **"Usuário da conta de serviço" (Service Account User)** > Salvar. Depois tente a ação de novo.
 
+**Projeto de produção: `start-hub-2fa8a`.** O `.firebaserc` aponta para `demo-startrh` (emuladores), então em produção use sempre `--project start-hub-2fa8a`. Banco Firestore em `southamerica-east1`. O build também precisa do papel **"Conta de serviço do Cloud Build"** na conta `...-compute@developer.gserviceaccount.com`.
+
+**Política da organização (startrh.io) e acesso às funções.** A organização bloqueia acesso público (`iam.allowedPolicyMemberDomains`), então o deploy termina com "Failed to set invoker" e a política continua como está. Em vez de abrir exceção, o acesso foi liberado desligando a checagem de IAM só nas funções chamadas de fora: as da tela, os webhooks (`unipileWebhook`, `unipileAccountNotify`, `apolloPhoneWebhook`) e as de login. As agendadas, as filas e `onContactCreated` continuam fechadas. Cada função chamada de fora faz a própria checagem (login @startrh.io ou segredo do webhook). **Depois de cada deploy**, confira se essas funções ainda respondem. Se alguma parar, quem tem acesso ao `gcloud` roda, para cada uma:
+
+```
+gcloud run services update NOME --region southamerica-east1 --no-invoker-iam-check
+```
+
+Teste rápido: uma chamada sem login para `getCreditSummary` deve responder `401` com "Login necessário" (não um erro 403 do Google).
+
 O deploy também publica as funções da Fase 2 (motor de cadências); veja a seção 8.
 
 Funções publicadas na Fase 1 (região `southamerica-east1`): `beforeUserCreated`, `beforeUserSignedIn`, `apolloAutoSearch`, `runApolloSearchNow`, `submitDomainList`, `processDomainTask`, `updateSettings`, `updateSdr`, `reassignCompany`, `addDoNotContact`, `getCreditSummary`, `releaseExpiredOwnership`, `startHubspotImport`, `runHubspotImportTask`, `hubspotDailySync`.
